@@ -1,6 +1,6 @@
 // The decisions the two teams make: who chases the ball, where the rest of the shape stands, which
-// teammate a pass should find, when a shot is on, and where the keeper should be. Pure functions of
-// the match state — every one of them returns a target or a choice and changes nothing.
+// teammate a pass should find, when a shot is on, where a shot should go and where the keeper stands.
+// Pure functions of the match state — every one of them returns a target or a choice and changes nothing.
 import { PITCH, CENTRE, GOAL, PLAY, BALL, clamp, distance } from './config.js';
 import { nearestOf } from './squads.js';
 
@@ -58,15 +58,17 @@ export function interceptPoint(ball) {
 }
 
 /**
- * Where a player stands when he is not the one going for the ball: his place in the 4-4-2, pulled
- * towards the ball and pushed up the pitch when his team has it.
+ * Where a player stands when he is not the one going for the ball: his place in the 4-4-2. The block
+ * slides across the pitch with the ball and up it when his team has it, but it keeps its length — a
+ * team pulled flat onto the ball has no one to pass to and the match dies in the centre circle.
  */
 export function shapeTarget(player, team, ball) {
   const hasBall = ball.owner ? ball.owner.team === team.id : false;
-  const pull = PLAY.shape;
-  const push = hasBall ? 42 : -26;
-  const along = player.baseX + (ball.x - player.baseX) * pull + team.direction * push;
-  const across = player.baseY + (ball.y - player.baseY) * (pull + 0.12);
+  const alongPull = player.role === 'FW' ? 0.10 : 0.16;
+  const acrossPull = player.role === 'FW' ? 0.30 : 0.44;
+  const push = hasBall ? 34 : -22;
+  const along = player.baseX + (ball.x - player.baseX) * alongPull + team.direction * push;
+  const across = player.baseY + (ball.y - player.baseY) * acrossPull;
   return {
     x: clamp(along, PITCH.x + 20, PITCH.x + PITCH.w - 20),
     y: clamp(across, PITCH.y + 24, PITCH.y + PITCH.h - 24),
@@ -99,10 +101,10 @@ export function choosePassTarget(team, carrier, match) {
   for (const mate of team.players) {
     if (mate === carrier || mate.isKeeper) continue;
     const d = distance(carrier, mate);
-    if (d < 52 || d > 520) continue;
+    if (d < 52 || d > 560) continue;
     const gained = (mate.x - carrier.x) * team.direction;
     const room = Math.min(pressureOn(match, team, mate), 220);
-    const score = gained * 0.62 + room * 1.25 - d * 0.42;
+    const score = gained * 0.95 + room * 1.1 - d * 0.3;
     if (score > bestScore) {
       bestScore = score;
       best = mate;
@@ -115,11 +117,30 @@ export function choosePassTarget(team, carrier, match) {
 export function shotQuality(carrier, team) {
   const goal = goalPoint(team);
   const d = distance(carrier, goal);
-  const reach = 350;
+  const reach = 380;
   if (d > reach) return 0;
   const angle = Math.abs(Math.atan2(goal.y - carrier.y, Math.abs(goal.x - carrier.x)));
   const angleScore = clamp(1 - angle / 1.15, 0, 1);
-  return clamp((1 - d / (reach + 40)) * (0.55 + angleScore * 0.45), 0, 1);
+  return clamp((1 - d / (reach - 20)) * (0.55 + angleScore * 0.45), 0, 1);
+}
+
+/**
+ * Where to put a shot: the far corner, away from wherever the keeper has stationed himself, so a good
+ * strike beats him rather than hitting him.
+ */
+export function shotAim(match, team, carrier, random) {
+  const goal = goalPoint(team);
+  const keeper = opponentsOf(match, team).players.find((player) => player.isKeeper);
+  const corner = GOAL.mouth / 2 - 12;
+  let aim = goal.y;
+  if (keeper) {
+    const far = keeper.y <= goal.y ? 1 : -1;
+    aim = goal.y + far * corner * (0.7 + random() * 0.3);
+  }
+  return {
+    x: goal.x,
+    y: clamp(aim, CENTRE.y - corner, CENTRE.y + corner),
+  };
 }
 
 /** Where the man on the ball should run: at the goal, veering off the nearest defender in his way. */
@@ -138,5 +159,13 @@ export function dribbleTarget(carrier, team, match) {
 
 /** Whether the ball is close enough for a player to take it, and low enough to be controlled. */
 export function canTake(player, ball) {
-  return ball.z < 24 && distance(player, ball) < PLAY.controlRange + BALL.radius;
+  if (ball.z >= 24) return false;
+  const reach = PLAY.controlRange + BALL.radius;
+  if (player.isKeeper) {
+    // A keeper stops a struck ball only with his hands on it; a fast shot that passes a few pixels
+    // wide of him is a goal, which is what makes the corners worth aiming at.
+    const pace = Math.hypot(ball.vx, ball.vy);
+    return distance(player, ball) < (pace > 430 ? 23 : reach);
+  }
+  return distance(player, ball) < reach;
 }

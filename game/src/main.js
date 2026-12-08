@@ -147,36 +147,45 @@ function announce() {
 
 let previous = performance.now();
 let accumulator = 0;
+let reported = false;
 
 function frame(now) {
   const dt = Math.min(0.25, (now - previous) / 1000);
   previous = now;
 
-  if (!shot) {
-    const state = input.read();
-    const command = {
-      dx: state.dx,
-      dy: state.dy,
-      sprint: state.sprint,
-      pass: state.pass,
-      shootAt: state.shootClient ? toStage(state.shootClient) : null,
-    };
-    accumulator += dt;
-    let first = true;
-    while (accumulator >= STEP) {
-      accumulator -= STEP;
-      const stepInput = first ? command : { ...command, pass: false, shootAt: null };
-      stepMatch(match, stepInput, STEP);
-      first = false;
+  try {
+    if (!shot) {
+      const state = input.read();
+      const command = {
+        dx: state.dx,
+        dy: state.dy,
+        sprint: state.sprint,
+        pass: state.pass,
+        shootAt: state.shootClient ? toStage(state.shootClient) : null,
+      };
+      accumulator += dt;
+      let first = true;
+      while (accumulator >= STEP) {
+        accumulator -= STEP;
+        const stepInput = first ? command : { ...command, pass: false, shootAt: null };
+        stepMatch(match, stepInput, STEP);
+        first = false;
+      }
+      if (state.confirm && match.phase === PHASE.FULLTIME) {
+        match = reset();
+        accumulator = 0;
+      }
+      announce();
     }
-    if (state.confirm && match.phase === PHASE.FULLTIME) {
-      match = reset();
-      accumulator = 0;
+    draw();
+  } catch (err) {
+    // One bad frame must not stop the match: say so once and keep the loop alive.
+    if (!reported) {
+      reported = true;
+      console.error('frame failed:', err);
     }
-    announce();
   }
 
-  draw();
   if (shot) window.__shotReady = true;
   requestAnimationFrame(frame);
 }

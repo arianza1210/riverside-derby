@@ -15,6 +15,7 @@ import {
   nearestOpponent,
   ownGoalPoint,
   shapeTarget,
+  shotAim,
   shotQuality,
 } from './ai.js';
 
@@ -27,10 +28,6 @@ export const PHASE = {
 };
 
 const other = (teamId) => (teamId === 'home' ? 'away' : 'home');
-
-export function teamOf(match, teamId) {
-  return match.teams[teamId];
-}
 
 /** How long the keyboard must be quiet before the AI takes the controlled player back, in seconds. */
 const ASSIST_DELAY = 1.5;
@@ -272,12 +269,12 @@ export function pickControlled(match) {
 }
 
 /** One player's movement towards his target, with acceleration, sprint and stamina. */
-function movePlayer(player, dt, sprint) {
+function movePlayer(player, dt, sprint, boost = 1) {
   const dx = player.tx - player.x;
   const dy = player.ty - player.y;
   const d = Math.hypot(dx, dy);
   const sprinting = sprint && player.stamina > 0.02 && d > 12;
-  const speed = PLAY.speed * (sprinting ? PLAY.sprint : 1) * (0.74 + 0.26 * player.stamina);
+  const speed = PLAY.speed * boost * (sprinting ? PLAY.sprint : 1) * (0.74 + 0.26 * player.stamina);
   const wanted = d < 3 ? 0 : Math.min(1, d / 26);
   const vx = d < 0.001 ? 0 : (dx / d) * speed * wanted;
   const vy = d < 0.001 ? 0 : (dy / d) * speed * wanted;
@@ -301,27 +298,24 @@ function movePlayer(player, dt, sprint) {
 /** The man on the ball, when no human is steering him: dribble, pass under pressure, or shoot. */
 function carryByAI(match, team, carrier, dt) {
   carrier.decisionT -= dt;
-  const goal = goalPoint(team);
   const pressure = nearestOpponent(match, team, carrier);
   const pressed = pressure ? distance(pressure, carrier) < 58 : false;
   const quality = shotQuality(carrier, team);
 
   if (carrier.decisionT <= 0) {
     carrier.decisionT = 0.26 + match.random() * 0.2;
-    if (quality > 0.5 && distance(carrier, goal) < 250) {
-      const aim = { x: goal.x, y: goal.y + (match.random() - 0.5) * (GOAL.mouth - 22) };
-      kick(match, carrier, aim, 'shot');
+    // With a sight of goal, hit the far corner; pressed but still in range, shoot rather than lose it.
+    if (quality > 0.26 || (pressed && quality > 0.14)) {
+      kick(match, carrier, shotAim(match, team, carrier, match.random), 'shot');
       return;
     }
-    if (pressed) {
-      const mate = choosePassTarget(team, carrier, match);
-      if (mate) {
+    const mate = choosePassTarget(team, carrier, match);
+    if (mate) {
+      // Under pressure the pass is the out; with time, a team-mate in the box gets a through ball.
+      const inBox = distance(mate, goalPoint(team)) < 200;
+      if (pressed || (inBox && match.random() < 0.45)) {
         const ahead = { x: mate.x + team.direction * 34, y: mate.y + (match.random() - 0.5) * 20 };
         kick(match, carrier, ahead, 'pass');
-        return;
-      }
-      if (quality > 0.18) {
-        kick(match, carrier, goal, 'shot');
         return;
       }
     }
@@ -337,11 +331,12 @@ function setRuns(team, ball) {
   const goal = goalPoint(team);
   for (const player of team.players) {
     if (player.role !== 'FW' || player === ball.owner) continue;
+    // A forward runs beyond the ball, not only when he is already ahead of it.
     const ahead = (player.baseX - ball.owner.x) * team.direction;
-    if (ahead < -40) continue;
+    if (ahead < -220) continue;
     player.run = {
-      x: clamp(goal.x - team.direction * 70, PITCH.x + 30, PITCH.x + PITCH.w - 30),
-      y: clamp(goal.y + (player.baseY - CENTRE.y) * 0.55, PITCH.y + 40, PITCH.y + PITCH.h - 40),
+      x: clamp(goal.x - team.direction * 96, PITCH.x + 30, PITCH.x + PITCH.w - 30),
+      y: clamp(goal.y + (player.baseY - CENTRE.y) * 0.5, PITCH.y + 40, PITCH.y + PITCH.h - 40),
     };
   }
 }
@@ -460,25 +455,35 @@ export function stepMatch(match, input, dt) {
     const hasBall = ball.owner && ball.owner.team === team.id;
     for (const player of team.players) {
       if (player === controlled && !assisted) continue;
+      let sprint = false;
+      let boost = 1;
       if (player.isKeeper) {
         const target = keeperTarget(team, ball);
         player.tx = target.x;
         player.ty = target.y;
       } else if (player === ball.owner) {
         carryByAI(match, team, player, dt);
+        // The man on the ball runs at full pace when he has the room to break away.
+        const shadow = nearestOpponent(match, team, player);
+        sprint = !shadow || distance(shadow, player) > 76;
+        boost = 1.1;
       } else if (hasBall && player.run) {
         player.tx = player.run.x;
         player.ty = player.run.y;
+        sprint = true;
       } else if (player === chaser) {
         const point = interceptPoint(ball);
         player.tx = point.x;
         player.ty = point.y;
+        sprint = true;
+        // A shade slower than the man with the ball, so a good first touch can break the press.
+        boost = 0.86;
       } else {
         const target = shapeTarget(player, team, ball);
         player.tx = target.x;
         player.ty = target.y;
       }
-      movePlayer(player, dt, !hasBall && player === chaser);
+      movePlayer(player, dt, sprint, boost);
     }
   }
   if (controlled && !assisted) movePlayer(controlled, dt, input.sprint);
@@ -518,7 +523,7 @@ export function stepMatch(match, input, dt) {
   } else if (ball.owner.takeCooldown <= 0) {
     const carrier = ball.owner;
     const foe = nearestOpponent(match, match.teams[carrier.team], carrier);
-    if (foe && foe.takeCooldown <= 0 && distance(foe, carrier) < PLAY.tackleRange && match.random() < dt * 3.2) {
+    if (foe && foe.takeCooldown <= 0 && distance(foe, carrier) < PLAY.tackleRange && match.random() < dt * 0.9) {
       ball.owner = foe;
       ball.lastTouch = foe;
       carrier.takeCooldown = 0.5;

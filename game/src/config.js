@@ -69,11 +69,10 @@ export const PLAY = {
   speed: 176,
   sprint: 1.44,
   accel: 9.5,
-  staminaDrain: 0.26,
-  staminaReturn: 0.20,
+  staminaDrain: 0.12,
+  staminaReturn: 0.28,
   controlRange: 30,
-  tackleRange: 23,
-  shape: 0.34,
+  tackleRange: 20,
 };
 
 /** The ball: how it rolls, how it flies and how much of its path the trail keeps. */
