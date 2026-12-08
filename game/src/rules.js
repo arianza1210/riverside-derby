@@ -204,7 +204,7 @@ function startCelebration(match, scoringTeam) {
 function scoreGoal(match, scoringTeam, side) {
   const ball = match.ball;
   match.score[scoringTeam] += 1;
-  match.onTarget[scoringTeam] += 1;
+  // The shot that scored was already counted as on target when it was struck.
   const scorer = ball.lastTouch && ball.lastTouch.team === scoringTeam ? ball.lastTouch : null;
   match.scorers.push({
     team: scoringTeam,
